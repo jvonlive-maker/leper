@@ -1,0 +1,1230 @@
+-- ============================================================
+--  LepTerm — Full Terminal in Leper Language
+--  Run: python3 lepercode.py terminal.leper
+-- ============================================================
+
+-- ── ANSI colors ───────────────────────────────────────────────
+local RESET   = "\27[0m"
+local BOLD    = "\27[1m"
+local DIM     = "\27[2m"
+local RED     = "\27[31m"
+local GREEN   = "\27[32m"
+local YELLOW  = "\27[33m"
+local BLUE    = "\27[34m"
+local MAGENTA = "\27[35m"
+local CYAN    = "\27[36m"
+local WHITE   = "\27[97m"
+local BG_DARK = "\27[48;5;235m"
+local BG_BAR  = "\27[48;5;238m"
+local BG_CUR  = "\27[48;5;24m"
+
+function c(text, col)
+    return col .. text .. RESET
+end
+
+-- ── State ─────────────────────────────────────────────────────
+local cwd      = os.cwd()
+local hist     = {}
+local aliases  = {}
+local env_vars = {}
+local running  = true
+
+-- ── Utilities ─────────────────────────────────────────────────
+function trim(s)
+    return s:trim()
+end
+
+function split_args(line)
+    local parts   = {}
+    local current = ""
+    local in_q    = false
+    local qch     = ""
+    local i = 1
+    while i <= #line do
+        local ch = line:sub(i, i)
+        if in_q then
+            if ch == qch then
+                in_q = false
+            else
+                current = current .. ch
+            end
+        elseif ch == "\"" or ch == "'" then
+            in_q = true
+            qch  = ch
+        elseif ch == " " or ch == "\t" then
+            if #current > 0 then
+                table.insert(parts, current)
+                current = ""
+            end
+        else
+            current = current .. ch
+        end
+        i += 1
+    end
+    if #current > 0 then
+        table.insert(parts, current)
+    end
+    return parts
+end
+
+function join(t, sep)
+    local r = ""
+    for i = 1, #t do
+        if i > 1 then r = r .. sep end
+        r = r .. tostring(t[i])
+    end
+    return r
+end
+
+function read_file(path)
+    local f = io.open(path, "r")
+    if not f then return null end
+    local content = f:read()
+    f:close()
+    return content
+end
+
+function write_file(path, content)
+    local f = io.open(path, "w")
+    if not f then return false end
+    f:write(content)
+    f:close()
+    return true
+end
+
+function resolve(path)
+    if path == null or path == "" then return cwd end
+    if path == "~" or path:startswith("~/") then
+        local home = os.getenv("HOME") ?? "/tmp"
+        if path == "~" then return home end
+        return home .. path:sub(2)
+    end
+    if path:startswith("/") then return path end
+    return cwd .. "/" .. path
+end
+
+-- ── Prompt ────────────────────────────────────────────────────
+function make_prompt()
+    local user = c("lepterm", GREEN .. BOLD)
+    local at   = c("@", DIM)
+    local host = c("leper", CYAN)
+    local sep  = c(":", DIM)
+    local dir  = c(cwd, BLUE .. BOLD)
+    local sym  = c(" $ ", YELLOW .. BOLD)
+    return user .. at .. host .. sep .. dir .. sym
+end
+
+-- ── Commands ──────────────────────────────────────────────────
+
+function cmd_help(args)
+    print(c("╔══════════════════════════════════════════╗", CYAN .. BOLD))
+    print(c("║       LepTerm — Command Reference        ║", CYAN .. BOLD))
+    print(c("╚══════════════════════════════════════════╝", CYAN .. BOLD))
+    print("")
+    print(c("Files & Dirs", YELLOW .. BOLD))
+    print("  ls [path]            list directory")
+    print("  ll [path]            list with sizes")
+    print("  cd <path>            change directory")
+    print("  pwd                  print working dir")
+    print("  mkdir <path>         create directory")
+    print("  touch <file>         create empty file")
+    print("  rm <file>            remove file")
+    print("  mv <src> <dst>       rename / move file")
+    print("  cp <src> <dst>       copy file")
+    print("  tree [path]          show dir tree")
+    print("  find <dir> <pat>     search for files")
+    print("")
+    print(c("Reading & Writing", YELLOW .. BOLD))
+    print("  cat <file>           print file")
+    print("  head <file> [n]      first N lines")
+    print("  tail <file> [n]      last N lines")
+    print("  wc <file>            count lines/words/chars")
+    print("  write <file>         write text interactively")
+    print("  append <file>        append text interactively")
+    print("  grep <pat> <file>    search pattern in file")
+    print("  sed <old> <new> <f>  replace text in file")
+    print("  sort <file>          sort file lines")
+    print("  uniq <file>          unique lines")
+    print("  rev <file>           reverse file lines")
+    print("  echo <text>          print text")
+    print("")
+    print(c("Editor", YELLOW .. BOLD))
+    print("  vs <file>            open visual editor panel")
+    print("")
+    print(c("System", YELLOW .. BOLD))
+    print("  env                  show env variables")
+    print("  setenv <k> <v>       set env variable")
+    print("  unsetenv <k>         remove env variable")
+    print("  alias <n> <cmd>      create alias")
+    print("  unalias <n>          remove alias")
+    print("  aliases              list aliases")
+    print("  history              command history")
+    print("  clear                clear screen")
+    print("  date                 current date/time")
+    print("  whoami               current user")
+    print("  uname                system info")
+    print("")
+    print(c("Extras", YELLOW .. BOLD))
+    print("  calc <expr>          math calculator")
+    print("  banner <text>        ASCII banner")
+    print("  rpt <n> <text>       print text N times")
+    print("  sleep <secs>         wait N seconds")
+    print("  create_workspace <n> create Roblox-style workspace")
+    print("  exit / quit          exit LepTerm")
+    print("  help                 show this help")
+    print("")
+end
+
+function cmd_ls(args)
+    local path = resolve(args[1])
+    try
+        local entries = os.listdir(path)
+        table.sort(entries)
+        local col = 0
+        local row = ""
+        for i = 1, #entries do
+            local e    = entries[i]
+            local full = path .. "/" .. e
+            local label
+            local sub = read_file(full)
+            if sub == null then
+                label = c(e .. "/", CYAN .. BOLD)
+            else
+                label = c(e, WHITE)
+            end
+            row = row .. label .. "   "
+            col += 1
+            if col >= 4 then
+                print(row)
+                row = ""
+                col = 0
+            end
+        end
+        if col > 0 then print(row) end
+    catch e
+        print(c("ls: " .. tostring(e), RED))
+    end
+end
+
+function cmd_ll(args)
+    local path = resolve(args[1])
+    try
+        local entries = os.listdir(path)
+        table.sort(entries)
+        for i = 1, #entries do
+            local e       = entries[i]
+            local full    = path .. "/" .. e
+            local content = read_file(full)
+            local info
+            if content == null then
+                info = c("     <dir>", CYAN)
+            else
+                local sz = tostring(#content)
+                while #sz < 8 do sz = " " .. sz end
+                info = c(sz .. "B", YELLOW)
+            end
+            print(info .. "  " .. c(e, WHITE))
+        end
+    catch e
+        print(c("ll: " .. tostring(e), RED))
+    end
+end
+
+function cmd_cd(args)
+    local target
+    if args[1] then
+        target = resolve(args[1])
+    else
+        local home = os.getenv("HOME")
+        target = home ?? "/tmp"
+    end
+    try
+        os.chdir(target)
+        cwd = os.cwd()
+    catch e
+        print(c("cd: " .. tostring(e), RED))
+    end
+end
+
+function cmd_pwd(args)
+    print(c(cwd, CYAN))
+end
+
+function cmd_mkdir(args)
+    if #args == 0 then
+        print(c("usage: mkdir <path>", RED))
+        return
+    end
+    local path = resolve(args[1])
+    try
+        os.mkdir(path)
+        print(c("created: " .. path, GREEN))
+    catch e
+        print(c("mkdir: " .. tostring(e), RED))
+    end
+end
+
+function cmd_touch(args)
+    if #args == 0 then
+        print(c("usage: touch <file>", RED))
+        return
+    end
+    local path = resolve(args[1])
+    if not os.exists(path) then
+        write_file(path, "")
+        print(c("created: " .. path, GREEN))
+    else
+        print(c("already exists: " .. path, DIM))
+    end
+end
+
+function cmd_rm(args)
+    if #args == 0 then
+        print(c("usage: rm <file>", RED))
+        return
+    end
+    local path = resolve(args[1])
+    try
+        os.remove(path)
+        print(c("removed: " .. path, GREEN))
+    catch e
+        print(c("rm: " .. tostring(e), RED))
+    end
+end
+
+function cmd_mv(args)
+    if #args < 2 then
+        print(c("usage: mv <src> <dst>", RED))
+        return
+    end
+    local src = resolve(args[1])
+    local dst = resolve(args[2])
+    try
+        os.rename(src, dst)
+        print(c("moved: " .. src .. " -> " .. dst, GREEN))
+    catch e
+        print(c("mv: " .. tostring(e), RED))
+    end
+end
+
+function cmd_cp(args)
+    if #args < 2 then
+        print(c("usage: cp <src> <dst>", RED))
+        return
+    end
+    local src     = resolve(args[1])
+    local dst     = resolve(args[2])
+    local content = read_file(src)
+    if content == null then
+        print(c("cp: cannot read: " .. src, RED))
+        return
+    end
+    if write_file(dst, content) then
+        print(c("copied: " .. src .. " -> " .. dst, GREEN))
+    else
+        print(c("cp: cannot write: " .. dst, RED))
+    end
+end
+
+function cmd_cat(args)
+    if #args == 0 then
+        print(c("usage: cat <file>", RED))
+        return
+    end
+    local path    = resolve(args[1])
+    local content = read_file(path)
+    if content == null then
+        print(c("cat: cannot open: " .. path, RED))
+        return
+    end
+    print(content)
+end
+
+function cmd_head(args)
+    if #args == 0 then
+        print(c("usage: head <file> [n]", RED))
+        return
+    end
+    local n = 10
+    if args[2] then n = math.floor(tonumber(args[2]) ?? 10) end
+    local content = read_file(resolve(args[1]))
+    if content == null then
+        print(c("head: cannot open: " .. args[1], RED))
+        return
+    end
+    local lines = content:split("\n")
+    local limit = math.min(n, #lines)
+    for i = 1, limit do
+        print(c(tostring(i) .. "\t", DIM) .. lines[i])
+    end
+end
+
+function cmd_tail(args)
+    if #args == 0 then
+        print(c("usage: tail <file> [n]", RED))
+        return
+    end
+    local n = 10
+    if args[2] then n = math.floor(tonumber(args[2]) ?? 10) end
+    local content = read_file(resolve(args[1]))
+    if content == null then
+        print(c("tail: cannot open: " .. args[1], RED))
+        return
+    end
+    local lines = content:split("\n")
+    local start = math.max(1, #lines - n + 1)
+    for i = start, #lines do
+        print(c(tostring(i) .. "\t", DIM) .. lines[i])
+    end
+end
+
+function cmd_wc(args)
+    if #args == 0 then
+        print(c("usage: wc <file>", RED))
+        return
+    end
+    local content = read_file(resolve(args[1]))
+    if content == null then
+        print(c("wc: cannot open: " .. args[1], RED))
+        return
+    end
+    local lines = content:split("\n")
+    local words = 0
+    for _, ln in ipairs(lines) do
+        for _ in ln:gmatch("%S+") do
+            words += 1
+        end
+    end
+    print(c("lines: ", YELLOW) .. #lines ..
+          c("  words: ", YELLOW) .. words ..
+          c("  chars: ", YELLOW) .. #content)
+end
+
+function cmd_echo(args)
+    local parts = {}
+    for i = 1, #args do
+        local w = args[i]
+        for k, v in pairs(env_vars) do
+            if v then
+                w = w:replace("$" .. k, tostring(v))
+            end
+        end
+        table.insert(parts, w)
+    end
+    print(join(parts, " "))
+end
+
+function cmd_write(args)
+    if #args == 0 then
+        print(c("usage: write <file>", RED))
+        return
+    end
+    print(c("Enter lines. Type '.done' on its own line to finish:", DIM))
+    local lines = {}
+    while true do
+        io.write(c("... ", DIM))
+        local ln = io.read()
+        if ln == null or ln == ".done" then break end
+        table.insert(lines, ln)
+    end
+    if write_file(resolve(args[1]), join(lines, "\n") .. "\n") then
+        print(c("written: " .. args[1], GREEN))
+    else
+        print(c("write: failed: " .. args[1], RED))
+    end
+end
+
+function cmd_append(args)
+    if #args == 0 then
+        print(c("usage: append <file>", RED))
+        return
+    end
+    local path     = resolve(args[1])
+    local existing = read_file(path)
+    if existing == null then existing = "" end
+    print(c("Enter lines to append. Type '.done' to finish:", DIM))
+    local lines = {}
+    while true do
+        io.write(c("... ", DIM))
+        local ln = io.read()
+        if ln == null or ln == ".done" then break end
+        table.insert(lines, ln)
+    end
+    if write_file(path, existing .. join(lines, "\n") .. "\n") then
+        print(c("appended to: " .. args[1], GREEN))
+    else
+        print(c("append: failed: " .. args[1], RED))
+    end
+end
+
+function cmd_grep(args)
+    if #args < 2 then
+        print(c("usage: grep <pattern> <file>", RED))
+        return
+    end
+    local pat     = args[1]
+    local content = read_file(resolve(args[2]))
+    if content == null then
+        print(c("grep: cannot open: " .. args[2], RED))
+        return
+    end
+    local lines = content:split("\n")
+    local found = 0
+    for i = 1, #lines do
+        if lines[i]:find(pat) then
+            print(c(tostring(i) .. ": ", DIM) ..
+                  lines[i]:replace(pat, c(pat, RED .. BOLD)))
+            found += 1
+        end
+    end
+    if found == 0 then
+        print(c("no matches for: " .. pat, YELLOW))
+    else
+        print(c("--- " .. tostring(found) .. " match(es) ---", DIM))
+    end
+end
+
+function cmd_sed(args)
+    if #args < 3 then
+        print(c("usage: sed <old> <new> <file>", RED))
+        return
+    end
+    local path    = resolve(args[3])
+    local content = read_file(path)
+    if content == null then
+        print(c("sed: cannot open: " .. args[3], RED))
+        return
+    end
+    if write_file(path, content:replace(args[1], args[2])) then
+        print(c("replaced in: " .. args[3], GREEN))
+    else
+        print(c("sed: write failed", RED))
+    end
+end
+
+function cmd_sort(args)
+    if #args == 0 then
+        print(c("usage: sort <file>", RED))
+        return
+    end
+    local content = read_file(resolve(args[1]))
+    if content == null then
+        print(c("sort: cannot open: " .. args[1], RED))
+        return
+    end
+    local lines = content:split("\n")
+    table.sort(lines)
+    for i = 1, #lines do print(lines[i]) end
+end
+
+function cmd_uniq(args)
+    if #args == 0 then
+        print(c("usage: uniq <file>", RED))
+        return
+    end
+    local content = read_file(resolve(args[1]))
+    if content == null then
+        print(c("uniq: cannot open: " .. args[1], RED))
+        return
+    end
+    local lines = content:split("\n")
+    local seen  = {}
+    for i = 1, #lines do
+        if not seen[lines[i]] then
+            print(lines[i])
+            seen[lines[i]] = true
+        end
+    end
+end
+
+function cmd_rev(args)
+    if #args == 0 then
+        print(c("usage: rev <file>", RED))
+        return
+    end
+    local content = read_file(resolve(args[1]))
+    if content == null then
+        print(c("rev: cannot open: " .. args[1], RED))
+        return
+    end
+    local lines = content:split("\n")
+    for i = #lines, 1, -1 do
+        print(lines[i])
+    end
+end
+
+function cmd_find(args)
+    if #args < 2 then
+        print(c("usage: find <dir> <pattern>", RED))
+        return
+    end
+    local dir     = resolve(args[1])
+    local pattern = args[2]
+    local results = {}
+
+    function walk(d, depth)
+        if depth > 6 then return end
+        try
+            local entries = os.listdir(d)
+            for i = 1, #entries do
+                local e  = entries[i]
+                local fp = d .. "/" .. e
+                if e:find(pattern) then
+                    table.insert(results, fp)
+                end
+                local sub = read_file(fp)
+                if sub == null then
+                    walk(fp, depth + 1)
+                end
+            end
+        catch _
+        end
+    end
+
+    walk(dir, 0)
+    if #results == 0 then
+        print(c("no files matching: " .. pattern, YELLOW))
+    else
+        for i = 1, #results do
+            print(c(results[i], CYAN))
+        end
+        print(c("--- " .. tostring(#results) .. " result(s) ---", DIM))
+    end
+end
+
+function cmd_tree(args)
+    local root_path = resolve(args[1])
+    local dirs_n    = 0
+    local files_n   = 0
+
+    function draw_tree(path, prefix)
+        try
+            local entries = os.listdir(path)
+            table.sort(entries)
+            for i = 1, #entries do
+                local e    = entries[i]
+                local fp   = path .. "/" .. e
+                local last = (i == #entries)
+                local conn        = last and "└── " or "├── "
+                local next_prefix = prefix .. (last and "    " or "│   ")
+                local sub = read_file(fp)
+                if sub == null then
+                    print(c(prefix .. conn, DIM) .. c(e .. "/", CYAN .. BOLD))
+                    dirs_n += 1
+                    draw_tree(fp, next_prefix)
+                else
+                    print(c(prefix .. conn, DIM) .. c(e, WHITE))
+                    files_n += 1
+                end
+            end
+        catch _
+        end
+    end
+
+    print(c(root_path, BLUE .. BOLD))
+    draw_tree(root_path, "")
+    print(c("\n" .. tostring(dirs_n) .. " dir(s), " .. tostring(files_n) .. " file(s)", DIM))
+end
+
+-- ── Visual Editor (vs) ────────────────────────────────────────
+
+function cmd_vs(args)
+    if #args == 0 then
+        print(c("usage: vs <file>", RED))
+        return
+    end
+
+    local path   = resolve(args[1])
+    local lines  = {}
+    local scroll = 0
+    local cur    = 1
+    local msg    = ""
+    local W      = 100
+    local H      = 36
+
+    -- Load file
+    local existing = read_file(path)
+    if existing then
+        lines = existing:split("\n")
+        -- trim trailing empty line from file read
+        if #lines > 0 and lines[#lines] == "" then
+            table.remove(lines, #lines)
+        end
+    end
+    if #lines == 0 then
+        lines = {""}
+    end
+
+    -- Keywords
+    local KW = {
+        ["local"]=true, ["function"]=true, ["end"]=true, ["if"]=true,
+        ["then"]=true, ["else"]=true, ["elseif"]=true, ["while"]=true,
+        ["do"]=true, ["for"]=true, ["in"]=true, ["return"]=true,
+        ["break"]=true, ["continue"]=true, ["true"]=true, ["false"]=true,
+        ["null"]=true, ["and"]=true, ["or"]=true, ["not"]=true,
+        ["class"]=true, ["extends"]=true, ["new"]=true, ["self"]=true,
+        ["try"]=true, ["catch"]=true, ["finally"]=true, ["throw"]=true,
+        ["repeat"]=true, ["until"]=true, ["export"]=true, ["import"]=true,
+    }
+
+    function hl_tokens(s)
+        local out = ""
+        local i   = 1
+        while i <= #s do
+            local ch = s:sub(i, i)
+            if ch == "\"" or ch == "'" then
+                local q   = ch
+                local tok = q
+                i += 1
+                while i <= #s do
+                    local c2 = s:sub(i, i)
+                    tok = tok .. c2
+                    if c2 == q then break end
+                    i += 1
+                end
+                out = out .. c(tok, YELLOW)
+            elseif ch:find("%d") then
+                local num = ""
+                while i <= #s and s:sub(i, i):find("[%d%.]") do
+                    num = num .. s:sub(i, i)
+                    i   += 1
+                end
+                out = out .. c(num, MAGENTA)
+                i -= 1
+            elseif ch:find("[%a_]") then
+                local word = ""
+                while i <= #s and s:sub(i, i):find("[%a%d_]") do
+                    word = word .. s:sub(i, i)
+                    i    += 1
+                end
+                if KW[word] then
+                    out = out .. c(word, BLUE .. BOLD)
+                else
+                    out = out .. c(word, WHITE)
+                end
+                i -= 1
+            elseif ch:find("[%+%-%*%/%=%~%<%>%#%&%|%^%%]") then
+                out = out .. c(ch, CYAN)
+            else
+                out = out .. ch
+            end
+            i += 1
+        end
+        return out
+    end
+
+    function hl_line(s)
+        local ci = s:find("--")
+        if ci then
+            local before  = s:sub(1, ci - 1)
+            local comment = s:sub(ci)
+            return hl_tokens(before) .. c(comment, DIM .. GREEN)
+        end
+        return hl_tokens(s)
+    end
+
+    function pad_right(s, n)
+        -- pad a plain string to n chars (ignores ANSI)
+        local plain = s:gsub("\27%[[%d;]*m", "")
+        local diff  = n - #plain
+        if diff > 0 then
+            return s .. string.rep(" ", diff)
+        end
+        return s
+    end
+
+    function clamp(v, lo, hi)
+        if v < lo then return lo end
+        if v > hi then return hi end
+        return v
+    end
+
+    function vs_draw()
+        -- Move cursor home, don't clear — overwrite in place for flicker-free redraw
+        io.write("\27[H")
+
+        local visible = H - 4  -- rows for code
+
+        -- ── Title bar ──────────────────────────────────────────
+        local fname    = args[1]
+        local title    = " ✦ LepEdit  •  " .. fname .. " "
+        local keys     = " :w save  :q quit  j/k move  i/a insert  r replace  d delete "
+        local gap      = W - #title - #keys - 2
+        if gap < 0 then gap = 0 end
+        local bar = BG_BAR .. BOLD .. CYAN .. title .. RESET ..
+                    BG_BAR .. DIM .. string.rep(" ", gap) .. keys .. RESET
+        print(bar)
+
+        -- ── Separator ──────────────────────────────────────────
+        print(c("─", CYAN):rep(1) .. c(string.rep("─", W - 1), CYAN))
+
+        -- ── Code lines ─────────────────────────────────────────
+        for row = 0, visible - 1 do
+            local ln = scroll + row + 1
+            if ln <= #lines then
+                local num     = tostring(ln)
+                while #num < 4 do num = " " .. num end
+                local is_cur  = (ln == cur)
+                local num_col = is_cur and (BG_CUR .. YELLOW .. BOLD) or DIM
+                local sep_col = is_cur and (BG_CUR .. CYAN)           or DIM
+                local line_bg = is_cur and BG_CUR                     or ""
+
+                local code_hl = hl_line(lines[ln])
+                -- build the raw visible text to pad
+                local raw     = lines[ln]
+                local pad_w   = W - 7  -- 4 num + 3 sep
+                local pad_s   = string.rep(" ", math.max(0, pad_w - #raw))
+
+                local row_str = c(num, num_col) ..
+                                c(" │ ", sep_col) ..
+                                line_bg .. code_hl .. pad_s .. RESET
+                print(row_str)
+            else
+                -- empty filler row
+                print(DIM .. "   ~ │" .. RESET)
+            end
+        end
+
+        -- ── Status bar ─────────────────────────────────────────
+        print(c(string.rep("─", W), CYAN))
+        local stat  = " line " .. tostring(cur) .. "/" .. tostring(#lines)
+        local stat2 = "  col 1  |  " .. path
+        local msg_col = (#msg > 0) and (GREEN .. BOLD) or DIM
+        local msg_str = (#msg > 0) and msg or "ready"
+        local status_line = BG_BAR .. c(stat .. stat2, CYAN) ..
+                            string.rep(" ", math.max(0, W - #stat - #stat2 - #msg_str - 2)) ..
+                            c(" " .. msg_str .. " ", msg_col) .. RESET
+        print(status_line)
+
+        -- ── Input prompt ───────────────────────────────────────
+        io.write(c(" vs> ", CYAN .. BOLD))
+    end
+
+    -- Enter the editor: clear screen, hide cursor
+    io.write("\27[2J\27[H\27[?25l")
+
+    local vs_on = true
+    while vs_on do
+        vs_draw()
+        local input = io.read()
+        if input == null then break end
+        local cmd2 = trim(input)
+        msg = ""
+
+        if cmd2 == ":q" or cmd2 == ":quit" then
+            vs_on = false
+
+        elseif cmd2 == ":w" or cmd2 == ":save" then
+            if write_file(path, join(lines, "\n") .. "\n") then
+                msg = "saved!"
+            else
+                msg = "save FAILED"
+            end
+
+        elseif cmd2:startswith(":") then
+            local n = math.floor(tonumber(cmd2:sub(2)) ?? 0)
+            if n > 0 then
+                cur    = clamp(n, 1, #lines)
+                scroll = clamp(cur - math.floor((H - 4) / 2), 0, math.max(0, #lines - (H - 4)))
+            else
+                msg = "unknown command: " .. cmd2
+            end
+
+        elseif cmd2 == "j" or cmd2 == "down" then
+            cur = clamp(cur + 1, 1, #lines)
+            if cur > scroll + (H - 4) then scroll += 1 end
+
+        elseif cmd2 == "k" or cmd2 == "up" then
+            cur = clamp(cur - 1, 1, #lines)
+            if cur <= scroll then scroll = math.max(0, scroll - 1) end
+
+        elseif cmd2 == "n" then
+            cur    = clamp(cur + 10, 1, #lines)
+            scroll = clamp(cur - math.floor((H - 4) / 2), 0, math.max(0, #lines - (H - 4)))
+
+        elseif cmd2 == "p" then
+            cur    = clamp(cur - 10, 1, #lines)
+            scroll = clamp(cur - math.floor((H - 4) / 2), 0, math.max(0, #lines - (H - 4)))
+
+        elseif cmd2 == "G" then
+            cur    = #lines
+            scroll = math.max(0, #lines - (H - 4))
+
+        elseif cmd2 == "gg" then
+            cur    = 1
+            scroll = 0
+
+        elseif cmd2:startswith("i") and (#cmd2 == 1 or cmd2:sub(2, 2) == " ") then
+            local text = ""
+            if #cmd2 > 2 then text = cmd2:sub(3) end
+            table.insert(lines, cur, text)
+            msg = "inserted line " .. tostring(cur)
+
+        elseif cmd2:startswith("a") and (#cmd2 == 1 or cmd2:sub(2, 2) == " ") then
+            local text = ""
+            if #cmd2 > 2 then text = cmd2:sub(3) end
+            table.insert(lines, cur + 1, text)
+            cur += 1
+            msg = "appended line " .. tostring(cur)
+
+        elseif cmd2 == "d" then
+            if #lines > 1 then
+                table.remove(lines, cur)
+                cur = clamp(cur, 1, #lines)
+                msg = "deleted line"
+            else
+                lines[1] = ""
+                msg = "cleared"
+            end
+
+        elseif cmd2:startswith("r ") then
+            lines[cur] = cmd2:sub(3)
+            msg = "replaced line " .. tostring(cur)
+
+        elseif cmd2 == "r" then
+            msg = "r <text>  to replace current line"
+
+        elseif cmd2:startswith("f ") then
+            -- find text
+            local pat = cmd2:sub(3)
+            local found = false
+            for i = cur + 1, #lines do
+                if lines[i]:find(pat) then
+                    cur    = i
+                    scroll = clamp(cur - math.floor((H - 4) / 2), 0, math.max(0, #lines - (H - 4)))
+                    msg    = "found at line " .. tostring(cur)
+                    found  = true
+                    break
+                end
+            end
+            if not found then msg = "not found: " .. pat end
+
+        elseif cmd2 == "" then
+            -- do nothing
+
+        else
+            msg = "? " .. cmd2 .. "  (j k n p i a r d :w :q f<text> :N)"
+        end
+    end
+
+    -- Restore: show cursor, clear, return to terminal
+    io.write("\27[?25h\27[2J\27[H")
+    print(c("✦ LepEdit closed. Back in LepTerm.", CYAN .. BOLD))
+    print("")
+end
+
+-- ── More commands ─────────────────────────────────────────────
+
+function cmd_env(args)
+    local any = false
+    for k, v in pairs(env_vars) do
+        if v then
+            print(c(k, YELLOW) .. "=" .. c(tostring(v), GREEN))
+            any = true
+        end
+    end
+    if not any then
+        print(c("(no variables set — use: setenv KEY value)", DIM))
+    end
+end
+
+function cmd_setenv(args)
+    if #args < 2 then
+        print(c("usage: setenv <key> <value>", RED))
+        return
+    end
+    env_vars[args[1]] = args[2]
+    print(c("set: ", DIM) .. args[1] .. "=" .. args[2])
+end
+
+function cmd_unsetenv(args)
+    if #args == 0 then
+        print(c("usage: unsetenv <key>", RED))
+        return
+    end
+    env_vars[args[1]] = null
+    print(c("unset: " .. args[1], DIM))
+end
+
+function cmd_alias(args)
+    if #args < 2 then
+        print(c("usage: alias <n> <command>", RED))
+        return
+    end
+    local name = args[1]
+    local rest = {}
+    for i = 2, #args do table.insert(rest, args[i]) end
+    aliases[name] = join(rest, " ")
+    print(c("alias: ", DIM) .. name .. " = " .. aliases[name])
+end
+
+function cmd_unalias(args)
+    if #args == 0 then
+        print(c("usage: unalias <n>", RED))
+        return
+    end
+    aliases[args[1]] = null
+    print(c("removed: " .. args[1], DIM))
+end
+
+function cmd_aliases(args)
+    local any = false
+    for k, v in pairs(aliases) do
+        if v then
+            print(c(k, YELLOW) .. " = " .. c(v, CYAN))
+            any = true
+        end
+    end
+    if not any then
+        print(c("(no aliases defined)", DIM))
+    end
+end
+
+function cmd_history(args)
+    local start = math.max(1, #hist - 49)
+    for i = start, #hist do
+        local n = tostring(i - start + 1)
+        while #n < 4 do n = " " .. n end
+        print(c(n .. "  ", DIM) .. hist[i])
+    end
+end
+
+function cmd_clear(args)
+    io.write("\27[2J\27[H")
+end
+
+function cmd_date(args)
+    print(c(os.date(), CYAN))
+end
+
+function cmd_whoami(args)
+    local user = os.getenv("USER")
+    if not user then user = os.getenv("USERNAME") end
+    if not user then user = "leper" end
+    print(c(user, GREEN))
+end
+
+function cmd_uname(args)
+    print(c("LepTerm 1.0", BOLD) .. c(" / Leper Language Runtime / ARM64", DIM))
+end
+
+function cmd_calc(args)
+    if #args == 0 then
+        print(c("usage: calc <expression>", RED))
+        return
+    end
+    local expr = join(args, " ")
+    try
+        local result = math.eval(expr)
+        print(c(expr .. " = ", DIM) .. c(tostring(result), GREEN .. BOLD))
+    catch e
+        print(c("calc: " .. tostring(e), RED))
+    end
+end
+
+function cmd_banner(args)
+    if #args == 0 then
+        print(c("usage: banner <text>", RED))
+        return
+    end
+    local text   = join(args, " "):upper()
+    local border = string.rep("═", #text + 4)
+    print(c("╔" .. border .. "╗", MAGENTA .. BOLD))
+    print(c("║  " .. text .. "  ║", MAGENTA .. BOLD))
+    print(c("╚" .. border .. "╝", MAGENTA .. BOLD))
+end
+
+function cmd_rpt(args)
+    if #args < 2 then
+        print(c("usage: rpt <n> <text>", RED))
+        return
+    end
+    local n    = math.floor(tonumber(args[1]) ?? 1)
+    local rest = {}
+    for i = 2, #args do table.insert(rest, args[i]) end
+    local text = join(rest, " ")
+    for i = 1, n do
+        print(text)
+    end
+end
+
+function cmd_sleep(args)
+    if #args == 0 then
+        print(c("usage: sleep <seconds>", RED))
+        return
+    end
+    local secs = tonumber(args[1]) ?? 1
+    print(c("sleeping " .. tostring(secs) .. "s...", DIM))
+    os.sleep(secs)
+    print(c("done.", DIM))
+end
+
+function cmd_create_workspace(args)
+    if #args == 0 then
+        print(c("usage: create_workspace <n>", RED))
+        return
+    end
+    local name = args[1]
+    local root = resolve(name)
+
+    local services = {
+        "Workspace", "ReplicatedStorage", "ReplicatedFirst",
+        "StarterPlayerScripts", "StarterCharacterScripts",
+        "StarterGui", "StarterPack", "ServerStorage",
+        "ServerScriptService", "Lighting", "SoundService",
+        "Teams", "Chat",
+    }
+
+    try
+        os.mkdir(root)
+    catch e
+        print(c("create_workspace: failed to create root: " .. tostring(e), RED))
+        return
+    end
+
+    local ok = 0
+    for i = 1, #services do
+        local svc  = services[i]
+        local path = root .. "/" .. svc
+        try
+            os.mkdir(path)
+            ok += 1
+        catch e
+            print(c("  warning: could not create " .. svc .. ": " .. tostring(e), YELLOW))
+        end
+    end
+
+    local manifest = "-- Workspace: " .. name .. "\n"
+    manifest = manifest .. "-- Created by LepTerm\n"
+    manifest = manifest .. "-- Services: " .. tostring(#services) .. "\n"
+    write_file(root .. "/workspace.leper", manifest)
+
+    print(c("╔══════════════════════════════════════════╗", CYAN .. BOLD))
+    print(c("║   Workspace Created Successfully!        ║", CYAN .. BOLD))
+    print(c("╚══════════════════════════════════════════╝", CYAN .. BOLD))
+    print(c("  Name:     ", DIM) .. c(name, GREEN .. BOLD))
+    print(c("  Path:     ", DIM) .. c(root, BLUE))
+    print(c("  Services: ", DIM) .. c(tostring(ok) .. "/" .. tostring(#services), YELLOW))
+    print("")
+    for i = 1, #services do
+        print(c("  ├─ ", DIM) .. c(services[i], CYAN))
+    end
+    print(c("  └─ workspace.leper", DIM))
+    print("")
+end
+
+-- ── Command table ─────────────────────────────────────────────
+
+local CMDS = {
+    help     = cmd_help,
+    ls       = cmd_ls,
+    dir      = cmd_ls,
+    ll       = cmd_ll,
+    vs       = cmd_vs,
+    cd       = cmd_cd,
+    pwd      = cmd_pwd,
+    mkdir    = cmd_mkdir,
+    touch    = cmd_touch,
+    rm       = cmd_rm,
+    del      = cmd_rm,
+    mv       = cmd_mv,
+    cp       = cmd_cp,
+    cat      = cmd_cat,
+    head     = cmd_head,
+    tail     = cmd_tail,
+    wc       = cmd_wc,
+    echo     = cmd_echo,
+    write    = cmd_write,
+    append   = cmd_append,
+    grep     = cmd_grep,
+    sed      = cmd_sed,
+    sort     = cmd_sort,
+    uniq     = cmd_uniq,
+    rev      = cmd_rev,
+    find     = cmd_find,
+    tree     = cmd_tree,
+    env      = cmd_env,
+    setenv   = cmd_setenv,
+    unsetenv = cmd_unsetenv,
+    alias    = cmd_alias,
+    unalias  = cmd_unalias,
+    aliases  = cmd_aliases,
+    history  = cmd_history,
+    clear    = cmd_clear,
+    cls      = cmd_clear,
+    date     = cmd_date,
+    time     = cmd_date,
+    whoami   = cmd_whoami,
+    uname    = cmd_uname,
+    calc     = cmd_calc,
+    banner   = cmd_banner,
+    rpt      = cmd_rpt,
+    sleep    = cmd_sleep,
+    create_workspace = cmd_create_workspace,
+    mkworkspace      = cmd_create_workspace,
+}
+
+function dispatch(line)
+    line = trim(line)
+    if #line == 0 then return end
+
+    table.insert(hist, line)
+
+    local parts = split_args(line)
+    if #parts == 0 then return end
+    local cmd = parts[1]
+
+    if aliases[cmd] then
+        local expanded = split_args(aliases[cmd])
+        for i = 2, #parts do table.insert(expanded, parts[i]) end
+        parts = expanded
+        cmd   = parts[1]
+    end
+
+    local args = {}
+    for i = 2, #parts do table.insert(args, parts[i]) end
+
+    if cmd == "exit" or cmd == "quit" or cmd == "bye" then
+        print(c("\nGoodbye! LepTerm closing.", MAGENTA .. BOLD))
+        running = false
+        return
+    end
+
+    if CMDS[cmd] then
+        try
+            CMDS[cmd](args)
+        catch e
+            print(c("[error in " .. cmd .. "] " .. tostring(e), RED))
+        end
+    else
+        print(c("lepterm: command not found: " .. cmd, RED) ..
+              c("  (type 'help')", DIM))
+    end
+end
+
+-- ── Startup banner ────────────────────────────────────────────
+io.write("\27[2J\27[H")
+print(c("╔══════════════════════════════════════════════════╗", CYAN .. BOLD))
+print(c("║                                                  ║", CYAN .. BOLD))
+print(c("║   ██╗     ███████╗██████╗ ████████╗███████╗     ║", CYAN .. BOLD))
+print(c("║   ██║     ██╔════╝██╔══██╗╚══██╔══╝██╔════╝     ║", CYAN .. BOLD))
+print(c("║   ██║     █████╗  ██████╔╝   ██║   █████╗       ║", CYAN .. BOLD))
+print(c("║   ██║     ██╔══╝  ██╔═══╝    ██║   ██╔══╝       ║", CYAN .. BOLD))
+print(c("║   ███████╗███████╗██║        ██║   ███████╗     ║", CYAN .. BOLD))
+print(c("║   ╚══════╝╚══════╝╚═╝        ╚═╝   ╚══════╝     ║", CYAN .. BOLD))
+print(c("║                                                  ║", CYAN .. BOLD))
+print(c("║       LepTerm v1.0  •  Leper Language            ║", MAGENTA))
+print(c("║       Type 'help' to see all commands            ║", DIM))
+print(c("╚══════════════════════════════════════════════════╝", CYAN .. BOLD))
+print("")
+
+-- ── Main REPL loop ────────────────────────────────────────────
+while running do
+    io.write(make_prompt())
+    local line = io.read()
+    if line == null then
+        print(c("\nGoodbye!", MAGENTA .. BOLD))
+        break
+    end
+    dispatch(line)
+end
